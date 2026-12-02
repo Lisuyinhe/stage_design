@@ -75,8 +75,8 @@ class AiSettings {
     );
   }
 
-  /// 解析成客户端直接使用的配置；缺失字段时抛出可展示的异常。
-  DeepSeekConfig resolve({Map<String, String>? environment}) {
+  /// 保存前校验字段；环境变量模式不要求当前进程已注入密钥。
+  void validateForSave() {
     final normalizedBase = baseUrl.trim();
     final normalizedModel = model.trim();
     if (normalizedBase.isEmpty) {
@@ -91,13 +91,26 @@ class AiSettings {
     if (normalizedModel.isEmpty) {
       throw const AiConfigException('请填写模型名');
     }
+    if (authMode == AiAuthMode.environment) {
+      if (apiKeyEnvVar.trim().isEmpty) {
+        throw const AiConfigException('请填写系统环境变量名');
+      }
+      return;
+    }
+    if (apiKey.trim().isEmpty) {
+      throw const MissingApiKeyException('请填写 API Key');
+    }
+  }
+
+  /// 解析成客户端直接使用的配置；缺失字段时抛出可展示的异常。
+  DeepSeekConfig resolve({Map<String, String>? environment}) {
+    validateForSave();
+    final normalizedBase = baseUrl.trim();
+    final normalizedModel = model.trim();
 
     String key;
     if (authMode == AiAuthMode.environment) {
       final name = apiKeyEnvVar.trim();
-      if (name.isEmpty) {
-        throw const AiConfigException('请填写系统环境变量名');
-      }
       final source = environment ?? Platform.environment;
       key = (source[name] ?? '').trim();
       if (key.isEmpty) {
@@ -105,9 +118,6 @@ class AiSettings {
       }
     } else {
       key = apiKey.trim();
-      if (key.isEmpty) {
-        throw const MissingApiKeyException('请填写 API Key');
-      }
     }
     return DeepSeekConfig(
       apiKey: key,

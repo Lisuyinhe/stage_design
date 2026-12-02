@@ -109,7 +109,9 @@ class _SettingsPageState extends State<SettingsPage> {
     return _aiSettings.copyWith(
       baseUrl: _baseUrlController.text,
       model: _modelController.text,
-      apiKey: _apiKeyController.text,
+      apiKey: _aiSettings.authMode == AiAuthMode.environment
+          ? ''
+          : _apiKeyController.text,
       apiKeyEnvVar: _envVarController.text,
     );
   }
@@ -120,7 +122,7 @@ class _SettingsPageState extends State<SettingsPage> {
     }
     final settings = _settingsFromForm();
     try {
-      settings.resolve();
+      settings.validateForSave();
     } on MissingApiKeyException catch (error) {
       setState(() => _aiError = error.message);
       return;

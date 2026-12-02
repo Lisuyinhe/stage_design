@@ -87,6 +87,32 @@ void main() {
     expect(find.text('请填写 API Key'), findsOneWidget);
   });
 
+  testWidgets('PC 可切换到系统环境变量模式并隐藏 Key 输入', (tester) async {
+    final store = _MemoryAiConfigStore(
+      const AiSettings(
+        baseUrl: 'https://api.example.com/v1',
+        model: 'demo-model',
+        apiKey: 'test-key',
+      ),
+    );
+    await pumpSettings(tester, aiStore: store);
+
+    await tester.tap(find.text('系统环境变量'));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('ai-env-var')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ai-api-key')), findsNothing);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('ai-env-var')),
+      'MY_MODEL_KEY',
+    );
+    await tester.tap(find.text('保存配置'));
+    await tester.pump();
+    expect(store.settings.authMode, AiAuthMode.environment);
+    expect(store.settings.apiKey, isEmpty);
+    expect(store.settings.apiKeyEnvVar, 'MY_MODEL_KEY');
+  });
+
   testWidgets('测试连接展示成功与失败结果', (tester) async {
     var ok = false;
     await pumpSettings(

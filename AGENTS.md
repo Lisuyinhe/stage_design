@@ -7,7 +7,7 @@
 - 产品：舞台走位导演助理，Flutter Windows 桌面端（v1.0 规划 Android 手机竖屏版），用自然语言完成角色站位、机位取景、分镜编排与导出。
 - 使用者：单人编排的导演或舞台编排者，本地使用，不涉及多用户与账号体系。
 - 已完成并归档：v0（`spec/done/v0/`）、v0.1（`spec/done/v0.1/`，T01–T20）、v0.2（`spec/done/v0.2/`，T21–T33）、v0.3（`spec/done/v0.3/`，T34–T42）、v0.4（`spec/done/v0.4/`，T43–T53）、v0.5（`spec/done/v0.5/`，T54–T64）、v0.6（`spec/done/v0.6/`，T65–T74）。
-- 当前阶段：v1.0 开发中，T75–T80、T84–T89 已完成：Android 竖屏、手势、数据/分享、移动端 AI 与聊天/分镜 Tab、角色/控制面板侧栏、自动备份与恢复、姿态资源打包、用户 AI 配置均已实现；Windows AI 保持可用。规格在 `spec/doing/v1.0/behavior_spec.md`，T81–T83 待开始；v1.1 公开运营与收费规划见 `spec/planning/v1.1/behavior_spec.md`。Windows 自动化 395 项通过。
+- 当前阶段：v1.0 开发中，T75–T80、T84–T89 已完成：Android 竖屏、手势、数据/分享、移动端 AI 与聊天/分镜 Tab、角色/控制面板侧栏、自动备份与恢复、姿态资源打包、用户 AI 配置均已实现；Windows AI 保持可用。规格在 `spec/doing/v1.0/behavior_spec.md`，T81–T83 待开始；v1.1 公开运营与收费规划见 `spec/planning/v1.1/behavior_spec.md`。Windows 自动化 396 项通过。
 - 运行依赖新增 `path_provider`（Android 应用文档目录）。
 - v0.4 已完成实现、自动化测试与人工验收（预览区快捷键 T50 除外，本阶段不再修复），规格归档至 `spec/done/v0.4/behavior_spec.md`。
 - v0.3 已完成实现、自动化测试与人工验收，规格归档在 `spec/done/v0.3/behavior_spec.md`（v0.3.1）。
