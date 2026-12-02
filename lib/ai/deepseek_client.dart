@@ -341,7 +341,7 @@ class DeepSeekClient implements AgentModelClient {
     if (status == HttpStatus.unauthorized) {
       return DeepSeekException(
         code: AiErrorCodes.authInvalid,
-        message: 'API Key 无效，请检查 DSH_DEEPSEEK_KEY',
+        message: 'API Key 无效，请在设置中检查配置',
         statusCode: status,
         detail: detail,
       );

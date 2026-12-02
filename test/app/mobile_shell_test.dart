@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:stage_design/ai/ai_settings.dart';
 import 'package:stage_design/ai/deepseek_config.dart';
 import 'package:stage_design/data/json_storage.dart';
 import 'package:stage_design/domain/session.dart';
@@ -52,15 +53,16 @@ void main() {
   });
 
   testWidgets('360dp 设置页无溢出，方向开关可达', (tester) async {
-    await pumpAtPhone(
-      tester,
-      SettingsPage(
-        configLoader: () => throw const MissingApiKeyException(),
-      ),
-    );
+    await pumpAtPhone(tester, SettingsPage(aiConfigStore: _EmptyAiStore()));
     expect(find.text('设置'), findsOneWidget);
+    expect(find.text('测试连接'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('左右反转'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
     expect(find.text('左右反转'), findsOneWidget);
-    expect(find.text('检查连接'), findsOneWidget);
   });
 
   testWidgets('360dp 会话页单视图与聊天/分镜 Tab 切换', (tester) async {
@@ -244,7 +246,8 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('360dp 分镜表使用单列且无溢出', (tester) async {    final revision = ValueNotifier<int>(0);
+  testWidgets('360dp 分镜表使用单列且无溢出', (tester) async {
+    final revision = ValueNotifier<int>(0);
     addTearDown(revision.dispose);
     final shot = Shot(
       id: 'shot_1',
@@ -284,4 +287,14 @@ void main() {
         grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
     expect(delegate.crossAxisCount, 1);
   });
+}
+
+class _EmptyAiStore extends AiConfigStore {
+  _EmptyAiStore() : super(File('unused-ai-config.json'));
+
+  @override
+  Future<AiSettings> load() async => const AiSettings();
+
+  @override
+  Future<void> save(AiSettings settings) async {}
 }

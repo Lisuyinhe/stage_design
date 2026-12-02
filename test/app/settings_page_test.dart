@@ -1,22 +1,47 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:stage_design/ai/ai_settings.dart';
+import 'package:stage_design/ai/connection_check.dart';
 import 'package:stage_design/ai/deepseek_config.dart';
 import 'package:stage_design/domain/app_settings.dart';
 import 'package:stage_design/settings_page.dart';
 
+class _MemoryAiConfigStore extends AiConfigStore {
+  _MemoryAiConfigStore(this.settings) : super(File('unused-ai-config.json'));
+
+  AiSettings settings;
+
+  @override
+  Future<AiSettings> load() async => settings;
+
+  @override
+  Future<void> save(AiSettings next) async {
+    settings = next;
+  }
+}
+
 void main() {
   Future<void> pumpSettings(
     WidgetTester tester, {
-    DeepSeekConfig Function()? loader,
-    Future<bool> Function()? checker,
+    AiConfigStore? aiStore,
+    Future<AiConnectionCheckResult> Function(DeepSeekConfig)? checker,
     Future<AppSettings> Function()? settingsLoader,
     Future<void> Function(AppSettings)? settingsSaver,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
         home: SettingsPage(
-          configLoader:
-              loader ?? () => const DeepSeekConfig(apiKey: 'test-key'),
+          aiConfigStore:
+              aiStore ??
+              _MemoryAiConfigStore(
+                const AiSettings(
+                  baseUrl: 'https://api.example.com/v1',
+                  model: 'demo-model',
+                  apiKey: 'test-key',
+                ),
+              ),
           connectionChecker: checker,
           settingsLoader: settingsLoader,
           settingsSaver: settingsSaver,
@@ -36,47 +61,58 @@ void main() {
     await tester.pump();
   }
 
-  testWidgets('已配置密钥时展示模型与服务地址且不输出密钥', (tester) async {
+  testWidgets('展示已保存的 Base URL 与模型，不显示明文 Key', (tester) async {
     await pumpSettings(tester);
 
-    expect(find.text('DSH_DEEPSEEK_KEY 已配置'), findsOneWidget);
-    expect(find.textContaining('模型 deepseek-chat'), findsOneWidget);
-    expect(find.textContaining('https://api.deepseek.com'), findsOneWidget);
-    expect(find.textContaining('test-key'), findsNothing);
+    expect(find.text('已配置 AI 服务'), findsOneWidget);
+    expect(find.text('https://api.example.com/v1'), findsOneWidget);
+    expect(find.text('demo-model'), findsOneWidget);
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const ValueKey('ai-api-key')))
+          .obscureText,
+      isTrue,
+    );
   });
 
-  testWidgets('缺少密钥时提示并说明本地功能可用', (tester) async {
+  testWidgets('缺少 API Key 时保存提示，本地功能仍可用', (tester) async {
     await pumpSettings(
       tester,
-      loader: () => throw const MissingApiKeyException(),
+      aiStore: _MemoryAiConfigStore(const AiSettings()),
     );
 
-    expect(find.text('未找到 DSH_DEEPSEEK_KEY'), findsOneWidget);
-    expect(find.text('聊天暂不可用，本地编辑、渲染与导出仍可使用'), findsOneWidget);
+    expect(find.text('尚未配置 AI 服务'), findsOneWidget);
+    await tester.tap(find.text('保存配置'));
+    await tester.pump();
+    expect(find.text('请填写 API Key'), findsOneWidget);
   });
 
-  testWidgets('检查连接后展示可连接与不可连接状态', (tester) async {
-    var connected = false;
-    await pumpSettings(tester, checker: () async => connected);
+  testWidgets('测试连接展示成功与失败结果', (tester) async {
+    var ok = false;
+    await pumpSettings(
+      tester,
+      checker: (_) async => AiConnectionCheckResult(
+        ok: ok,
+        message: ok ? '连接成功，模型可用' : 'API Key 无效或无权访问该模型',
+      ),
+    );
 
-    expect(find.text('网络状态：未检查'), findsOneWidget);
-    await tester.tap(find.text('检查连接'));
+    await tester.tap(find.text('测试连接'));
     await tester.pump();
-    expect(find.text('网络状态：无法连接 AI 服务'), findsOneWidget);
+    expect(find.text('API Key 无效或无权访问该模型'), findsOneWidget);
 
-    connected = true;
-    await tester.tap(find.text('检查连接'));
+    ok = true;
+    await tester.tap(find.text('测试连接'));
     await tester.pump();
-    expect(find.text('网络状态：已连接 AI 服务'), findsOneWidget);
+    expect(find.text('连接成功，模型可用'), findsOneWidget);
   });
 
-  testWidgets('设置页展示隐私、网络说明且无账号入口', (tester) async {
+  testWidgets('设置页展示隐私与网络说明且无账号入口', (tester) async {
     await pumpSettings(tester);
 
     expect(find.textContaining('项目与分镜保存在本机'), findsOneWidget);
-    expect(find.textContaining('聊天内容会发送给 DeepSeek'), findsOneWidget);
+    expect(find.textContaining('OpenAI 兼容服务'), findsWidgets);
     expect(find.textContaining('无账号、无云端同步'), findsOneWidget);
-    expect(find.textContaining('聊天需要联网'), findsOneWidget);
     expect(find.text('登录'), findsNothing);
     expect(find.text('注册'), findsNothing);
   });
@@ -95,17 +131,13 @@ void main() {
     await scrollToSetting(tester, '方向定义');
     expect(
       tester
-          .widget<SwitchListTile>(
-            find.widgetWithText(SwitchListTile, '左右反转'),
-          )
+          .widget<SwitchListTile>(find.widgetWithText(SwitchListTile, '左右反转'))
           .value,
       isFalse,
     );
     expect(
       tester
-          .widget<SwitchListTile>(
-            find.widgetWithText(SwitchListTile, '前后反转'),
-          )
+          .widget<SwitchListTile>(find.widgetWithText(SwitchListTile, '前后反转'))
           .value,
       isTrue,
     );
@@ -144,9 +176,7 @@ void main() {
     expect(find.text('设置保存失败，请稍后重试'), findsOneWidget);
     expect(
       tester
-          .widget<SwitchListTile>(
-            find.widgetWithText(SwitchListTile, '左右反转'),
-          )
+          .widget<SwitchListTile>(find.widgetWithText(SwitchListTile, '左右反转'))
           .value,
       isFalse,
     );

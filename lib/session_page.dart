@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'actor_panel.dart';
 import 'agent/agent_orchestrator.dart';
+import 'ai/ai_settings.dart';
 import 'ai/ai_availability.dart';
 import 'ai/deepseek_client.dart';
 import 'ai/deepseek_config.dart';
@@ -54,7 +55,7 @@ import 'undo_manager.dart';
 /// 重置子菜单的两个选项（B-78）。
 enum _ResetMenuAction {
   cameraOnly, // 仅重置镜头
-  all,        // 全部重置（角色 + 机位）
+  all, // 全部重置（角色 + 机位）
 }
 
 /// 会话页键盘快捷键意图：撤销当前分镜最近一次操作。
@@ -110,7 +111,8 @@ class SessionPage extends StatefulWidget {
     required this.storage,
     required this.projectId,
     this.client,
-    this.configLoader = DeepSeekConfig.fromEnvironment,
+    this.configLoader,
+    this.aiConfigStore,
     this.chooseSavePath = pickSavePath,
     this.chooseBackgroundPath = pickBackgroundPath,
     this.backgroundDecoder = decodeBackgroundImage,
@@ -123,8 +125,11 @@ class SessionPage extends StatefulWidget {
   /// 模型客户端，测试时注入替身；为空时按环境变量创建真实客户端。
   final AgentModelClient? client;
 
-  /// 读取 AI 配置的入口，便于测试缺少密钥时的界面表现。
-  final DeepSeekConfig Function() configLoader;
+  /// 读取 AI 配置的入口，测试可注入；为空时读取用户设置。
+  final DeepSeekConfig Function()? configLoader;
+
+  /// 用户 AI 配置存储；为空时打开默认位置。
+  final AiConfigStore? aiConfigStore;
 
   /// 系统保存对话框入口，测试时注入替身。
   final SavePathPicker chooseSavePath;
@@ -153,7 +158,7 @@ class _SessionPageState extends State<SessionPage>
   late final AnimationController _cameraController;
   AgentOrchestrator? _orchestrator;
   DeepSeekClient? _deepSeekClient;
-  String? _aiUnavailableReason;
+  String? _aiUnavailableReason = '正在读取 AI 配置…';
   Project? _project;
   Session? _session;
   Object? _error;
@@ -297,27 +302,54 @@ class _SessionPageState extends State<SessionPage>
     super.dispose();
   }
 
-  void _initAgent() {
+  Future<void> _initAgent() async {
     if (!AiAvailability.enabled) {
       return;
     }
     final injected = widget.client;
     if (injected != null) {
       _orchestrator = _buildOrchestrator(injected);
+      if (mounted) {
+        setState(() => _aiUnavailableReason = null);
+      }
       return;
     }
     final existing = _deepSeekClient;
     if (existing != null) {
       _orchestrator = _buildOrchestrator(existing);
+      if (mounted) {
+        setState(() => _aiUnavailableReason = null);
+      }
       return;
     }
     try {
-      final config = widget.configLoader();
+      final DeepSeekConfig config;
+      final loader = widget.configLoader;
+      if (loader != null) {
+        config = loader();
+      } else {
+        final store = widget.aiConfigStore ?? await AiConfigStore.open();
+        final settings = await store.load();
+        config = settings.resolve();
+      }
       final client = DeepSeekClient(config);
       _deepSeekClient = client;
       _orchestrator = _buildOrchestrator(client);
+      if (mounted) {
+        setState(() => _aiUnavailableReason = null);
+      }
     } on MissingApiKeyException catch (error) {
-      _aiUnavailableReason = error.message;
+      if (mounted) {
+        setState(() => _aiUnavailableReason = error.message);
+      }
+    } on AiConfigException catch (error) {
+      if (mounted) {
+        setState(() => _aiUnavailableReason = error.message);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _aiUnavailableReason = 'AI 配置读取失败，请在设置中重新保存');
+      }
     }
   }
 
@@ -396,8 +428,7 @@ class _SessionPageState extends State<SessionPage>
       if (session.shots.any(
         (shot) =>
             shot.thumbnailVersion < Shot.currentThumbnailVersion &&
-            (shot.topThumbnailPath != null ||
-                shot.cameraThumbnailPath != null),
+            (shot.topThumbnailPath != null || shot.cameraThumbnailPath != null),
       )) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           _refreshStaleThumbnails();
@@ -426,7 +457,8 @@ class _SessionPageState extends State<SessionPage>
   }
 
   /// 按项目舞台几何重建工具层，并让 Agent 持有新的工具实例。
-  void _applyProjectGeometry(Project project, AppSettings settings) {    _shotTools = ShotToolService(
+  void _applyProjectGeometry(Project project, AppSettings settings) {
+    _shotTools = ShotToolService(
       widget.storage,
       stageWidthM: project.stageWidthM,
       stageDepthM: project.stageDepthM,
@@ -438,7 +470,7 @@ class _SessionPageState extends State<SessionPage>
     _stageTools = _shotTools.stageTools;
     _shotTools.backgroundImage = _backgroundImage;
     _shotTools.backgroundFit = project.backgroundFit;
-    _initAgent();
+    unawaited(_initAgent());
   }
 
   @override
@@ -514,40 +546,40 @@ class _SessionPageState extends State<SessionPage>
     return switch ((project, session, error)) {
       (_, _, final error?) => Center(child: Text('读取会话失败：$error')),
       (final project?, final session?, _) =>
-          useCompactLayout(context) || !AiAvailability.enabled
-          ? SafeArea(
-              top: false,
-              child: Column(
+        useCompactLayout(context) || !AiAvailability.enabled
+            ? SafeArea(
+                top: false,
+                child: Column(
+                  children: [
+                    Expanded(child: _buildPreview(project, session)),
+                    _buildMobileBottomTabs(session),
+                  ],
+                ),
+              )
+            : Row(
                 children: [
-                  Expanded(child: _buildPreview(project, session)),
-                  _buildMobileBottomTabs(session),
+                  Expanded(
+                    child: Column(
+                      children: [
+                        Expanded(child: _buildPreview(project, session)),
+                        _buildShotSection(session),
+                      ],
+                    ),
+                  ),
+                  const VerticalDivider(width: 1),
+                  SizedBox(
+                    width: 360,
+                    child: ChatPanel(
+                      messages: session.messages,
+                      sending: _sending,
+                      streamingText: _streamingText,
+                      disabledReason: _aiUnavailableReason,
+                      currentShot: _currentShotLabel(session),
+                      onSend: _wrapSend(),
+                    ),
+                  ),
                 ],
               ),
-            )
-          : Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    children: [
-                      Expanded(child: _buildPreview(project, session)),
-                      _buildShotSection(session),
-                    ],
-                  ),
-                ),
-                const VerticalDivider(width: 1),
-                SizedBox(
-                  width: 360,
-                  child: ChatPanel(
-                    messages: session.messages,
-                    sending: _sending,
-                    streamingText: _streamingText,
-                    disabledReason: _aiUnavailableReason,
-                    currentShot: _currentShotLabel(session),
-                    onSend: _wrapSend(),
-                  ),
-                ),
-              ],
-            ),
       _ => const Center(child: CircularProgressIndicator()),
     };
   }
@@ -1120,7 +1152,10 @@ class _SessionPageState extends State<SessionPage>
       camera: state.camera,
     );
     try {
-      final updated = await _shotTools.manager.updateStageState(session, merged);
+      final updated = await _shotTools.manager.updateStageState(
+        session,
+        merged,
+      );
       _undo.commitSequence();
       if (!mounted) {
         return;
@@ -1228,10 +1263,7 @@ class _SessionPageState extends State<SessionPage>
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   color: _previewBackgroundColor,
-                  border: Border.all(
-                    color: _previewBorderColor,
-                    width: 2,
-                  ),
+                  border: Border.all(color: _previewBorderColor, width: 2),
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: _buildAspectConstrainedView(),
@@ -1277,10 +1309,7 @@ class _SessionPageState extends State<SessionPage>
     // 组间分隔线（B-82）。
     Widget groupDivider() => SizedBox(
       height: 24,
-      child: VerticalDivider(
-        width: compact ? 2 : 8,
-        thickness: 1,
-      ),
+      child: VerticalDivider(width: compact ? 2 : 8, thickness: 1),
     );
 
     return Theme(
@@ -1302,144 +1331,146 @@ class _SessionPageState extends State<SessionPage>
         runSpacing: compact ? 0 : 4,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-        // --- 项目组（PopupMenu 靠右展开不会超出窗口）---
-        PopupMenuButton<String>(
-          tooltip: '项目',
-          enabled: hasProject && hasSession && !_inEditMode,
-          icon: const Icon(Icons.folder),
-          itemBuilder: (context) => const [
-            PopupMenuItem(value: 'save', child: Text('保存项目（全部分镜）')),
-            PopupMenuDivider(),
-            PopupMenuItem(value: 'export_xlsx', child: Text('导出 XLSX')),
-            PopupMenuItem(value: 'export_zip', child: Text('导出 ZIP')),
-            PopupMenuDivider(),
-            PopupMenuItem(value: 'copy', child: Text('另存为…')),
-          ],
-          onSelected: _onProjectMenu,
-        ),
-        groupDivider(),
-
-        // --- 编辑组：撤销、重做、重置 ---
-        IconButton(
-          tooltip: '撤销（Ctrl+Z）',
-          onPressed: canUndo ? _performUndo : null,
-          icon: const Icon(Icons.undo),
-        ),
-        IconButton(
-          tooltip: '重做（Ctrl+Y）',
-          onPressed: canRedo ? _performRedo : null,
-          icon: const Icon(Icons.redo),
-        ),
-        if (!compact)
-          PopupMenuButton<_ResetMenuAction>(
-            tooltip: '重置当前分镜',
-            enabled: !_inEditMode && _canResetActiveShot,
-            icon: const Icon(Icons.restart_alt),
-            onSelected: (action) {
-              if (action == _ResetMenuAction.cameraOnly) {
-                unawaited(_resetCameraOnly());
-              } else if (action == _ResetMenuAction.all) {
-                unawaited(_resetActiveShot());
-              }
-            },
-            itemBuilder: (context) => [
-              PopupMenuItem(
-                value: _ResetMenuAction.cameraOnly,
-                enabled: _canResetCameraOnly,
-                child: const Text('仅重置镜头'),
-              ),
-              PopupMenuItem(
-                value: _ResetMenuAction.all,
-                enabled: _canResetActiveShot,
-                child: const Text('全部重置'),
-              ),
-            ],
-          ),
-        groupDivider(),
-
-        // --- 视图组：切换视图、保存当前分镜 ---
-        if (!compact)
-          PopupMenuButton<ViewMode>(
-            tooltip: '切换视图',
-            enabled: hasSession,
-            onSelected: _switchViewMode,
-            icon: const Icon(Icons.swap_horiz),
+          // --- 项目组（PopupMenu 靠右展开不会超出窗口）---
+          PopupMenuButton<String>(
+            tooltip: '项目',
+            enabled: hasProject && hasSession && !_inEditMode,
+            icon: const Icon(Icons.folder),
             itemBuilder: (context) => const [
-              PopupMenuItem(value: ViewMode.top, child: Text('顶视图')),
-              PopupMenuItem(value: ViewMode.camera, child: Text('摄像机视图')),
+              PopupMenuItem(value: 'save', child: Text('保存项目（全部分镜）')),
+              PopupMenuDivider(),
+              PopupMenuItem(value: 'export_xlsx', child: Text('导出 XLSX')),
+              PopupMenuItem(value: 'export_zip', child: Text('导出 ZIP')),
+              PopupMenuDivider(),
+              PopupMenuItem(value: 'copy', child: Text('另存为…')),
             ],
+            onSelected: _onProjectMenu,
           ),
-        IconButton(
-          tooltip: '保存当前分镜',
-          onPressed: (hasSession && !_inEditMode) ? _saveActiveThumbnail : null,
-          icon: const Icon(Icons.add_photo_alternate_outlined),
-        ),
-        IconButton(
-          tooltip: '坐标轴 / 行列号',
-          isSelected: _showAxisAndCellLabels,
-          onPressed: hasSession
-              ? () {
-                  setState(() {
-                    _showAxisAndCellLabels = !_showAxisAndCellLabels;
-                  });
+          groupDivider(),
+
+          // --- 编辑组：撤销、重做、重置 ---
+          IconButton(
+            tooltip: '撤销（Ctrl+Z）',
+            onPressed: canUndo ? _performUndo : null,
+            icon: const Icon(Icons.undo),
+          ),
+          IconButton(
+            tooltip: '重做（Ctrl+Y）',
+            onPressed: canRedo ? _performRedo : null,
+            icon: const Icon(Icons.redo),
+          ),
+          if (!compact)
+            PopupMenuButton<_ResetMenuAction>(
+              tooltip: '重置当前分镜',
+              enabled: !_inEditMode && _canResetActiveShot,
+              icon: const Icon(Icons.restart_alt),
+              onSelected: (action) {
+                if (action == _ResetMenuAction.cameraOnly) {
+                  unawaited(_resetCameraOnly());
+                } else if (action == _ResetMenuAction.all) {
+                  unawaited(_resetActiveShot());
                 }
-              : null,
-          icon: const Icon(Icons.grid_4x4),
-        ),
-        groupDivider(),
-
-        // --- 角色组：角色面板入口、朝向标识 ---
-        IconButton(
-          tooltip: '角色',
-          isSelected: _actorPanelOpen,
-          selectedIcon: const Icon(Icons.groups),
-          onPressed: hasSession ? _toggleActorPanel : null,
-          icon: const Icon(Icons.groups_outlined),
-        ),
-        IconButton(
-          tooltip: '朝向标识',
-          isSelected: _showFacingMark,
-          selectedIcon: const Icon(Icons.navigation),
-          icon: const Icon(Icons.navigation_outlined),
-          onPressed: () {
-            setState(() => _showFacingMark = !_showFacingMark);
-          },
-        ),
-        groupDivider(),
-
-        // --- 舞台设置组 ---
-        PopupMenuButton<String>(
-          tooltip: '舞台设置',
-          enabled: hasProject && !_inEditMode,
-          icon: const Icon(Icons.grid_on),
-          itemBuilder: (context) => [
-            const PopupMenuItem(value: 'size', child: Text('设置舞台大小')),
-            const PopupMenuDivider(),
-            for (final aspect in PreviewAspect.values)
-              PopupMenuItem(
-                value: 'aspect:${aspect.wireValue}',
-                child: Text('画幅：${aspect.label}'),
-              ),
-            const PopupMenuDivider(),
-            PopupMenuItem(
-              value: 'background_import',
-              child: Text(
-                _project?.backgroundPath == null ? '导入背景图…' : '替换背景图…',
-              ),
+              },
+              itemBuilder: (context) => [
+                PopupMenuItem(
+                  value: _ResetMenuAction.cameraOnly,
+                  enabled: _canResetCameraOnly,
+                  child: const Text('仅重置镜头'),
+                ),
+                PopupMenuItem(
+                  value: _ResetMenuAction.all,
+                  enabled: _canResetActiveShot,
+                  child: const Text('全部重置'),
+                ),
+              ],
             ),
-            PopupMenuItem(
-              value: 'background_remove',
-              enabled: _project?.backgroundPath != null,
-              child: const Text('移除背景图'),
+          groupDivider(),
+
+          // --- 视图组：切换视图、保存当前分镜 ---
+          if (!compact)
+            PopupMenuButton<ViewMode>(
+              tooltip: '切换视图',
+              enabled: hasSession,
+              onSelected: _switchViewMode,
+              icon: const Icon(Icons.swap_horiz),
+              itemBuilder: (context) => const [
+                PopupMenuItem(value: ViewMode.top, child: Text('顶视图')),
+                PopupMenuItem(value: ViewMode.camera, child: Text('摄像机视图')),
+              ],
             ),
-          ],
-          onSelected: _onStageMenu,
-        ),
-        if (!compact)
-          Text(
-            '画幅：${(_project?.previewAspect ?? PreviewAspect.free).label}',
-            style: Theme.of(context).textTheme.bodySmall,
+          IconButton(
+            tooltip: '保存当前分镜',
+            onPressed: (hasSession && !_inEditMode)
+                ? _saveActiveThumbnail
+                : null,
+            icon: const Icon(Icons.add_photo_alternate_outlined),
           ),
+          IconButton(
+            tooltip: '坐标轴 / 行列号',
+            isSelected: _showAxisAndCellLabels,
+            onPressed: hasSession
+                ? () {
+                    setState(() {
+                      _showAxisAndCellLabels = !_showAxisAndCellLabels;
+                    });
+                  }
+                : null,
+            icon: const Icon(Icons.grid_4x4),
+          ),
+          groupDivider(),
+
+          // --- 角色组：角色面板入口、朝向标识 ---
+          IconButton(
+            tooltip: '角色',
+            isSelected: _actorPanelOpen,
+            selectedIcon: const Icon(Icons.groups),
+            onPressed: hasSession ? _toggleActorPanel : null,
+            icon: const Icon(Icons.groups_outlined),
+          ),
+          IconButton(
+            tooltip: '朝向标识',
+            isSelected: _showFacingMark,
+            selectedIcon: const Icon(Icons.navigation),
+            icon: const Icon(Icons.navigation_outlined),
+            onPressed: () {
+              setState(() => _showFacingMark = !_showFacingMark);
+            },
+          ),
+          groupDivider(),
+
+          // --- 舞台设置组 ---
+          PopupMenuButton<String>(
+            tooltip: '舞台设置',
+            enabled: hasProject && !_inEditMode,
+            icon: const Icon(Icons.grid_on),
+            itemBuilder: (context) => [
+              const PopupMenuItem(value: 'size', child: Text('设置舞台大小')),
+              const PopupMenuDivider(),
+              for (final aspect in PreviewAspect.values)
+                PopupMenuItem(
+                  value: 'aspect:${aspect.wireValue}',
+                  child: Text('画幅：${aspect.label}'),
+                ),
+              const PopupMenuDivider(),
+              PopupMenuItem(
+                value: 'background_import',
+                child: Text(
+                  _project?.backgroundPath == null ? '导入背景图…' : '替换背景图…',
+                ),
+              ),
+              PopupMenuItem(
+                value: 'background_remove',
+                enabled: _project?.backgroundPath != null,
+                child: const Text('移除背景图'),
+              ),
+            ],
+            onSelected: _onStageMenu,
+          ),
+          if (!compact)
+            Text(
+              '画幅：${(_project?.previewAspect ?? PreviewAspect.free).label}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
         ],
       ),
     );
@@ -1490,9 +1521,7 @@ class _SessionPageState extends State<SessionPage>
     final project = _project;
     if (project == null) return;
 
-    final controller = TextEditingController(
-      text: '${project.name} 副本',
-    );
+    final controller = TextEditingController(text: '${project.name} 副本');
     final result = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1523,14 +1552,12 @@ class _SessionPageState extends State<SessionPage>
       final message = copy.backgroundMissing
           ? '已另存为：${copy.project.name}（背景文件缺失，副本未包含背景）'
           : '已另存为：${copy.project.name}（保留在当前项目）';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(message)),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('另存为失败：$e')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('另存为失败：$e')));
     }
   }
 
@@ -1577,11 +1604,7 @@ class _SessionPageState extends State<SessionPage>
       if (!useCompactLayout(context)) {
         return view;
       }
-      return _buildTouchableTopView(
-        view: view,
-        state: state,
-        project: project,
-      );
+      return _buildTouchableTopView(view: view, state: state, project: project);
     }
     final solution = _cameraCurrent;
     if (solution != null) {
@@ -1614,8 +1637,7 @@ class _SessionPageState extends State<SessionPage>
             : GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onPanStart: (_) => _beginCameraGesture(),
-                onPanUpdate: (details) =>
-                    _updateCameraGesture(details.delta),
+                onPanUpdate: (details) => _updateCameraGesture(details.delta),
                 onPanEnd: (_) => _endCameraGesture(),
                 onPanCancel: _endCameraGesture,
                 child: perspective,
@@ -1673,29 +1695,28 @@ class _SessionPageState extends State<SessionPage>
               _touchOffsetStart = _stageViewOffset;
               _touchFocalStart = details.localFocalPoint;
               _stageScaleOrigin = details.localFocalPoint;
-              _touchViewGesture = !(details.pointerCount == 1 &&
-                  _beginTouchActorDrag(
-                    details.localFocalPoint,
-                    size,
-                    state,
-                    project,
-                  ));
+              _touchViewGesture =
+                  !(details.pointerCount == 1 &&
+                      _beginTouchActorDrag(
+                        details.localFocalPoint,
+                        size,
+                        state,
+                        project,
+                      ));
             },
             onScaleUpdate: (details) {
               if (_touchActorId != null) {
-                _updateTouchActorDrag(
-                  details.localFocalPoint,
-                  size,
-                  project,
-                );
+                _updateTouchActorDrag(details.localFocalPoint, size, project);
                 return;
               }
               if (!_touchViewGesture) {
                 return;
               }
               setState(() {
-                _stageViewScale =
-                    (_touchScaleStart * details.scale).clamp(1.0, 3.0);
+                _stageViewScale = (_touchScaleStart * details.scale).clamp(
+                  1.0,
+                  3.0,
+                );
                 _stageViewOffset =
                     _touchOffsetStart +
                     (details.localFocalPoint - _touchFocalStart);
@@ -1767,11 +1788,7 @@ class _SessionPageState extends State<SessionPage>
     return true;
   }
 
-  void _updateTouchActorDrag(
-    Offset local,
-    Size size,
-    Project project,
-  ) {
+  void _updateTouchActorDrag(Offset local, Size size, Project project) {
     final state = _touchActorState;
     final actorId = _touchActorId;
     final start = _touchActorStart;
@@ -1786,8 +1803,14 @@ class _SessionPageState extends State<SessionPage>
     final dx = (local.dx - pointerStart.dx) / projection.pixelsPerMeter;
     final dz = (local.dy - pointerStart.dy) / projection.pixelsPerMeter;
     final next = Position2D(
-      x: (start.x + dx).clamp(-project.stageWidthM / 2, project.stageWidthM / 2),
-      z: (start.z + dz).clamp(-project.stageDepthM / 2, project.stageDepthM / 2),
+      x: (start.x + dx).clamp(
+        -project.stageWidthM / 2,
+        project.stageWidthM / 2,
+      ),
+      z: (start.z + dz).clamp(
+        -project.stageDepthM / 2,
+        project.stageDepthM / 2,
+      ),
     );
     final actors = [
       for (final actor in state.actors)
@@ -1855,11 +1878,10 @@ class _SessionPageState extends State<SessionPage>
           if (current == null) {
             return;
           }
-          _gestureDistanceM =
-              (_cameraTouchDistanceStart / details.scale).clamp(
-                minCameraDistanceM,
-                _gestureMaxDistanceM,
-              );
+          _gestureDistanceM = (_cameraTouchDistanceStart / details.scale).clamp(
+            minCameraDistanceM,
+            _gestureMaxDistanceM,
+          );
           _previewGestureCamera(current);
         } else {
           _updateCameraGesture(details.focalPointDelta);
@@ -1874,10 +1896,7 @@ class _SessionPageState extends State<SessionPage>
   Widget _buildMobileBottomTabs(Session session) {
     final theme = Theme.of(context);
     final height = _mobileLowerAreaHeight();
-    final tabs = [
-      ('聊天', Icons.chat_bubble_outline),
-      ('分镜', Icons.grid_view),
-    ];
+    final tabs = [('聊天', Icons.chat_bubble_outline), ('分镜', Icons.grid_view)];
     return SizedBox(
       height: height,
       child: Column(
@@ -1994,8 +2013,9 @@ class _SessionPageState extends State<SessionPage>
               ),
               IconButton(
                 tooltip: '删除当前分镜',
-                onPressed:
-                    _inEditMode ? null : () => _confirmDeleteShot(activeShot),
+                onPressed: _inEditMode
+                    ? null
+                    : () => _confirmDeleteShot(activeShot),
                 icon: const Icon(Icons.delete_outline),
               ),
             ],
@@ -2016,9 +2036,8 @@ class _SessionPageState extends State<SessionPage>
         itemCount: session.shots.length,
         onReorderItem: (oldIndex, newIndex) {
           if (_inEditMode) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('请先退出编辑模式')),
-            );
+            ScaffoldMessenger.of(context)
+                .showSnackBar(const SnackBar(content: Text('请先退出编辑模式')));
             return;
           }
           // onReorderItem 已按移除后的位置修正 newIndex，直接换算为 1 起的位置。
@@ -2039,9 +2058,9 @@ class _SessionPageState extends State<SessionPage>
                 child: InkWell(
                   onTap: () {
                     if (_inEditMode) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('请先退出编辑模式')),
-                      );
+                      ScaffoldMessenger.of(
+                        context,
+                      ).showSnackBar(const SnackBar(content: Text('请先退出编辑模式')));
                       return;
                     }
                     _activateShot(shot.id);
@@ -2134,8 +2153,7 @@ class _SessionPageState extends State<SessionPage>
       onConfirmEdit: _confirmEditMode,
       onCancelEdit: _cancelEditMode,
       onSelectionChanged: _onControlSelectionChanged,
-      selectionLocked:
-          _ctrlHasPendingAdjust && _controlSelectedIds.isNotEmpty,
+      selectionLocked: _ctrlHasPendingAdjust && _controlSelectedIds.isNotEmpty,
       direction: _settings.direction,
       compact: compact,
     );
@@ -2392,9 +2410,8 @@ class _SessionPageState extends State<SessionPage>
     Widget axisTitle(String title) {
       return Text(
         title,
-        style: Theme.of(context).textTheme.titleMedium?.copyWith(
-          fontWeight: FontWeight.w700,
-        ),
+        style: Theme.of(context).textTheme.titleMedium
+            ?.copyWith(fontWeight: FontWeight.w700),
       );
     }
 
@@ -2408,9 +2425,7 @@ class _SessionPageState extends State<SessionPage>
         : controlWidth;
     final left = compact
         ? media.width - width
-        : (offset.dx + panelWidth + margin)
-              .clamp(margin, maxLeft)
-              .toDouble();
+        : (offset.dx + panelWidth + margin).clamp(margin, maxLeft).toDouble();
     final top = compact
         ? media.height - lowerHeight - MediaQuery.viewPaddingOf(context).bottom
         : offset.dy;
@@ -2442,311 +2457,329 @@ class _SessionPageState extends State<SessionPage>
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                  Row(
-                    children: [
-                      if (compact)
-                        GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onHorizontalDragUpdate: (details) {
-                            setState(() {
-                              final next =
-                                  _controlPanelWidthFraction -
-                                  details.delta.dx / media.width;
-                              if (_controlPanelWidthFraction >= 0.999) {
-                                // 已铺满时向右拖动直接回到半宽，避免卡在全宽无法恢复。
-                                if (next < 0.999) {
-                                  _controlPanelWidthFraction = 0.5;
-                                }
-                              } else if (next > 0.65) {
-                                _controlPanelWidthFraction = 1.0;
-                              } else {
-                                _controlPanelWidthFraction = next.clamp(
-                                  0.5,
-                                  0.65,
-                                );
-                              }
-                            });
-                          },
-                          child: MouseRegion(
-                            cursor: SystemMouseCursors.resizeLeftRight,
-                            child: const Padding(
-                              padding: EdgeInsets.only(right: 4),
-                              child: Icon(Icons.drag_indicator, size: 18),
+                        Row(
+                          children: [
+                            if (compact)
+                              GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onHorizontalDragUpdate: (details) {
+                                  setState(() {
+                                    final next =
+                                        _controlPanelWidthFraction -
+                                        details.delta.dx / media.width;
+                                    if (_controlPanelWidthFraction >= 0.999) {
+                                      // 已铺满时向右拖动直接回到半宽，避免卡在全宽无法恢复。
+                                      if (next < 0.999) {
+                                        _controlPanelWidthFraction = 0.5;
+                                      }
+                                    } else if (next > 0.65) {
+                                      _controlPanelWidthFraction = 1.0;
+                                    } else {
+                                      _controlPanelWidthFraction = next.clamp(
+                                        0.5,
+                                        0.65,
+                                      );
+                                    }
+                                  });
+                                },
+                                child: MouseRegion(
+                                  cursor: SystemMouseCursors.resizeLeftRight,
+                                  child: const Padding(
+                                    padding: EdgeInsets.only(right: 4),
+                                    child: Icon(Icons.drag_indicator, size: 18),
+                                  ),
+                                ),
+                              ),
+                            if (!compact) ...[
+                              const Icon(Icons.tune, size: 18),
+                              const SizedBox(width: 6),
+                            ],
+                            Text(
+                              compact ? '控制' : '控制面板',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
-                          ),
-                        ),
-                      if (!compact) ...[
-                        const Icon(Icons.tune, size: 18),
-                        const SizedBox(width: 6),
-                      ],
-                      Text(
-                        compact ? '控制' : '控制面板',
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      const Spacer(),
-                      IconButton(
-                        iconSize: 16,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(),
-                        tooltip: '归零',
-                        onPressed: _ctrlHasPendingAdjust
-                            ? () {
-                                setState(() {
-                                  _ctrlX = 0;
-                                  _ctrlZ = 0;
-                                  _ctrlR = 0;
-                                  _ctrlXSteps = 0;
-                                  _ctrlZSteps = 0;
-                                  _ctrlPlatformHeight = 0;
-                                  _ctrlPlatformSmooth = false;
-                                  _ctrlPlatformConnected = false;
-                                  _ctrlPlatformDirty = true;
-                                  _ctrlPlatformGroupId = null;
-                                  _syncControlPreview();
-                                });
-                              }
-                            : null,
-                        icon: const Icon(Icons.refresh),
-                      ),
-                    ],
-                  ),
-                  const Divider(height: 8),
-                  axisTitle('X'),
-                  gridStepRow(
-                    label: '整格',
-                    value: _ctrlXSteps,
-                    min: -project.stageLengthCells,
-                    max: project.stageLengthCells,
-                    decreaseTooltip: '向左一格',
-                    increaseTooltip: '向右一格',
-                    valueKey: const ValueKey('ctrl-x-step-value'),
-                    onChanged: (v) => setState(() {
-                      _ctrlXSteps = v;
-                      _syncControlPreview();
-                    }),
-                  ),
-                  const Divider(height: 12),
-                  sliderRow(
-                    label: '格内',
-                    value: _ctrlX,
-                    min: -100,
-                    max: 100,
-                    step: 1,
-                    unit: '%',
-                    onChanged: (v) => setState(() {
-                      _ctrlX = v;
-                      _syncControlPreview();
-                    }),
-                  ),
-                  const Divider(height: 12),
-                  axisTitle('Z'),
-                  gridStepRow(
-                    label: '整格',
-                    value: _ctrlZSteps,
-                    min: -project.stageWidthCells,
-                    max: project.stageWidthCells,
-                    decreaseTooltip: '向后一格',
-                    increaseTooltip: '向前一格',
-                    valueKey: const ValueKey('ctrl-z-step-value'),
-                    onChanged: (v) => setState(() {
-                      _ctrlZSteps = v;
-                      _syncControlPreview();
-                    }),
-                  ),
-                  const Divider(height: 12),
-                  sliderRow(
-                    label: '格内',
-                    value: _ctrlZ,
-                    min: -100,
-                    max: 100,
-                    step: 1,
-                    unit: '%',
-                    onChanged: (v) => setState(() {
-                      _ctrlZ = v;
-                      _syncControlPreview();
-                    }),
-                  ),
-                  const Divider(height: 12),
-                  axisTitle('R'),
-                  sliderRow(
-                    label: '旋转角度',
-                    value: _ctrlR,
-                    min: -180,
-                    max: 180,
-                    step: 5,
-                    unit: '°',
-                    onChanged: (v) => setState(() {
-                      _ctrlR = v;
-                      _syncControlPreview();
-                    }),
-                    disabled: rDisabled,
-                  ),
-                  const Divider(height: 12),
-                  Text(
-                    '局部升降',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          const Expanded(
-                            child: Text(
-                              '高度',
-                              style: TextStyle(fontWeight: FontWeight.w600),
+                            const Spacer(),
+                            IconButton(
+                              iconSize: 16,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(),
+                              tooltip: '归零',
+                              onPressed: _ctrlHasPendingAdjust
+                                  ? () {
+                                      setState(() {
+                                        _ctrlX = 0;
+                                        _ctrlZ = 0;
+                                        _ctrlR = 0;
+                                        _ctrlXSteps = 0;
+                                        _ctrlZSteps = 0;
+                                        _ctrlPlatformHeight = 0;
+                                        _ctrlPlatformSmooth = false;
+                                        _ctrlPlatformConnected = false;
+                                        _ctrlPlatformDirty = true;
+                                        _ctrlPlatformGroupId = null;
+                                        _syncControlPreview();
+                                      });
+                                    }
+                                  : null,
+                              icon: const Icon(Icons.refresh),
                             ),
-                          ),
-                          Text(
-                            '${_ctrlPlatformHeight.toStringAsFixed(1)}m',
-                            textAlign: TextAlign.right,
-                          ),
-                        ],
-                      ),
-                      Slider(
-                        key: const ValueKey('platform-height-slider'),
-                        value: _ctrlPlatformHeight.clamp(0, 3),
-                        min: 0,
-                        max: 3,
-                        divisions: 30,
-                        onChanged: (value) => setState(() {
-                          _ctrlPlatformHeight = value;
-                          _ctrlPlatformDirty = true;
-                          if (_ctrlPlatformConnected) {
-                            _ctrlPlatformGroupId ??= newId('platform');
-                          }
-                          _syncControlPreview();
-                        }),
-                      ),
-                    ],
-                  ),
-                  const Divider(height: 12),
-                  Row(
-                    children: [
-                      SizedBox(
-                        width: compact ? 36 : 84,
-                        child: Text(
-                          '形状',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: compact ? 11 : null,
+                          ],
+                        ),
+                        const Divider(height: 8),
+                        axisTitle('X'),
+                        gridStepRow(
+                          label: '整格',
+                          value: _ctrlXSteps,
+                          min: -project.stageLengthCells,
+                          max: project.stageLengthCells,
+                          decreaseTooltip: '向左一格',
+                          increaseTooltip: '向右一格',
+                          valueKey: const ValueKey('ctrl-x-step-value'),
+                          onChanged: (v) => setState(() {
+                            _ctrlXSteps = v;
+                            _syncControlPreview();
+                          }),
+                        ),
+                        const Divider(height: 12),
+                        sliderRow(
+                          label: '格内',
+                          value: _ctrlX,
+                          min: -100,
+                          max: 100,
+                          step: 1,
+                          unit: '%',
+                          onChanged: (v) => setState(() {
+                            _ctrlX = v;
+                            _syncControlPreview();
+                          }),
+                        ),
+                        const Divider(height: 12),
+                        axisTitle('Z'),
+                        gridStepRow(
+                          label: '整格',
+                          value: _ctrlZSteps,
+                          min: -project.stageWidthCells,
+                          max: project.stageWidthCells,
+                          decreaseTooltip: '向后一格',
+                          increaseTooltip: '向前一格',
+                          valueKey: const ValueKey('ctrl-z-step-value'),
+                          onChanged: (v) => setState(() {
+                            _ctrlZSteps = v;
+                            _syncControlPreview();
+                          }),
+                        ),
+                        const Divider(height: 12),
+                        sliderRow(
+                          label: '格内',
+                          value: _ctrlZ,
+                          min: -100,
+                          max: 100,
+                          step: 1,
+                          unit: '%',
+                          onChanged: (v) => setState(() {
+                            _ctrlZ = v;
+                            _syncControlPreview();
+                          }),
+                        ),
+                        const Divider(height: 12),
+                        axisTitle('R'),
+                        sliderRow(
+                          label: '旋转角度',
+                          value: _ctrlR,
+                          min: -180,
+                          max: 180,
+                          step: 5,
+                          unit: '°',
+                          onChanged: (v) => setState(() {
+                            _ctrlR = v;
+                            _syncControlPreview();
+                          }),
+                          disabled: rDisabled,
+                        ),
+                        const Divider(height: 12),
+                        Text(
+                          '局部升降',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
-                      ),
-                      Text('矩形', style: TextStyle(fontSize: compact ? 10 : null)),
-                      Switch(
-                        key: const ValueKey('platform-smooth'),
-                        value: _ctrlPlatformSmooth,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        onChanged: (value) => setState(() {
-                          _ctrlPlatformSmooth = value;
-                          _ctrlPlatformDirty = true;
-                          _syncControlPreview();
-                        }),
-                      ),
-                      Text('圆形', style: TextStyle(fontSize: compact ? 10 : null)),
-                    ],
-                  ),
-                  const Divider(height: 12),
-                  Row(
-                    children: [
-                      SizedBox(
-                        width: compact ? 36 : 84,
-                        child: Text(
-                          '连接',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: compact ? 11 : null,
-                          ),
-                        ),
-                      ),
-                      Checkbox(
-                        key: const ValueKey('platform-connect'),
-                        visualDensity: VisualDensity.compact,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        value: _ctrlPlatformConnected,
-                        onChanged: _ctrlPlatformHeight <= 0 ||
-                                _controlSelectedIds.length < 2
-                            ? null
-                            : (value) => setState(() {
-                                _ctrlPlatformConnected = value ?? false;
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
+                                const Expanded(
+                                  child: Text(
+                                    '高度',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  '${_ctrlPlatformHeight.toStringAsFixed(1)}m',
+                                  textAlign: TextAlign.right,
+                                ),
+                              ],
+                            ),
+                            Slider(
+                              key: const ValueKey('platform-height-slider'),
+                              value: _ctrlPlatformHeight.clamp(0, 3),
+                              min: 0,
+                              max: 3,
+                              divisions: 30,
+                              onChanged: (value) => setState(() {
+                                _ctrlPlatformHeight = value;
                                 _ctrlPlatformDirty = true;
-                                _ctrlPlatformGroupId = _ctrlPlatformConnected
-                                    ? newId('platform')
-                                    : null;
+                                if (_ctrlPlatformConnected) {
+                                  _ctrlPlatformGroupId ??= newId('platform');
+                                }
                                 _syncControlPreview();
                               }),
-                      ),
-                      Text('连接', style: TextStyle(fontSize: compact ? 10 : null)),
-                    ],
+                            ),
+                          ],
+                        ),
+                        const Divider(height: 12),
+                        Row(
+                          children: [
+                            SizedBox(
+                              width: compact ? 36 : 84,
+                              child: Text(
+                                '形状',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: compact ? 11 : null,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              '矩形',
+                              style: TextStyle(fontSize: compact ? 10 : null),
+                            ),
+                            Switch(
+                              key: const ValueKey('platform-smooth'),
+                              value: _ctrlPlatformSmooth,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              onChanged: (value) => setState(() {
+                                _ctrlPlatformSmooth = value;
+                                _ctrlPlatformDirty = true;
+                                _syncControlPreview();
+                              }),
+                            ),
+                            Text(
+                              '圆形',
+                              style: TextStyle(fontSize: compact ? 10 : null),
+                            ),
+                          ],
+                        ),
+                        const Divider(height: 12),
+                        Row(
+                          children: [
+                            SizedBox(
+                              width: compact ? 36 : 84,
+                              child: Text(
+                                '连接',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: compact ? 11 : null,
+                                ),
+                              ),
+                            ),
+                            Checkbox(
+                              key: const ValueKey('platform-connect'),
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              value: _ctrlPlatformConnected,
+                              onChanged:
+                                  _ctrlPlatformHeight <= 0 ||
+                                      _controlSelectedIds.length < 2
+                                  ? null
+                                  : (value) => setState(() {
+                                      _ctrlPlatformConnected = value ?? false;
+                                      _ctrlPlatformDirty = true;
+                                      _ctrlPlatformGroupId =
+                                          _ctrlPlatformConnected
+                                          ? newId('platform')
+                                          : null;
+                                      _syncControlPreview();
+                                    }),
+                            ),
+                            Text(
+                              '连接',
+                              style: TextStyle(fontSize: compact ? 10 : null),
+                            ),
+                          ],
+                        ),
+                        const Divider(height: 12),
+                        CheckboxListTile(
+                          dense: true,
+                          title: const Text('固定朝向'),
+                          subtitle: const Text('只旋转站位，不改变角色朝向'),
+                          value: _ctrlFixedTowards,
+                          onChanged: (v) => setState(() {
+                            _ctrlFixedTowards = v!;
+                            _syncControlPreview();
+                          }),
+                        ),
+                        const Divider(height: 12),
+                        if (!compact)
+                          Tooltip(
+                            message: '保存调整',
+                            child: ElevatedButton.icon(
+                              onPressed:
+                                  _ctrlHasPendingAdjust &&
+                                      _controlSelectedIds.isNotEmpty
+                                  ? _saveControlPanelAdjust
+                                  : null,
+                              icon: const Icon(Icons.check, size: 18),
+                              label: const Text('保存调整'),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
-                  const Divider(height: 12),
-                  CheckboxListTile(
-                    dense: true,
-                    title: const Text('固定朝向'),
-                    subtitle: const Text('只旋转站位，不改变角色朝向'),
-                    value: _ctrlFixedTowards,
-                    onChanged: (v) => setState(() {
-                      _ctrlFixedTowards = v!;
-                      _syncControlPreview();
-                    }),
-                  ),
-                  const Divider(height: 12),
-                  if (!compact)
-                    Tooltip(
-                      message: '保存调整',
-                      child: ElevatedButton.icon(
-                        onPressed: _ctrlHasPendingAdjust &&
-                                _controlSelectedIds.isNotEmpty
-                            ? _saveControlPanelAdjust
-                            : null,
-                        icon: const Icon(Icons.check, size: 18),
-                        label: const Text('保存调整'),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        ),
-              if (compact) ...[
-              const Divider(height: 1),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: TextButton(
-                        style: TextButton.styleFrom(
-                          padding: EdgeInsets.zero,
-                          minimumSize: const Size(0, 36),
-                        ),
-                        onPressed: _cancelEditMode,
-                        child: const Text(
-                          '取消',
-                          style: TextStyle(fontSize: 12),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: FilledButton(
-                        style: FilledButton.styleFrom(
-                          padding: EdgeInsets.zero,
-                          minimumSize: const Size(0, 36),
-                        ),
-                        onPressed: _confirmEditMode,
-                        child: const Text(
-                          '保存',
-                          style: TextStyle(fontSize: 12),
-                        ),
-                      ),
-                    ),
-                  ],
                 ),
               ),
+              if (compact) ...[
+                const Divider(height: 1),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextButton(
+                          style: TextButton.styleFrom(
+                            padding: EdgeInsets.zero,
+                            minimumSize: const Size(0, 36),
+                          ),
+                          onPressed: _cancelEditMode,
+                          child: const Text(
+                            '取消',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: FilledButton(
+                          style: FilledButton.styleFrom(
+                            padding: EdgeInsets.zero,
+                            minimumSize: const Size(0, 36),
+                          ),
+                          onPressed: _confirmEditMode,
+                          child: const Text(
+                            '保存',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ],
             ],
           ),
@@ -2875,10 +2908,7 @@ class _SessionPageState extends State<SessionPage>
     }
 
     _undo.beginSequence(session);
-    final updatedSession = await _manager.updateStageState(
-      session,
-      newStage,
-    );
+    final updatedSession = await _manager.updateStageState(session, newStage);
     _session = updatedSession;
     _undo.commitSequence();
 
@@ -2980,12 +3010,14 @@ class _SessionPageState extends State<SessionPage>
         nz = nz.clamp(rect.minZ + margin, rect.maxZ - margin).toDouble();
       }
 
-      newActors.add(_applyPlatformToActor(
-        actor.copyWith(
-          position: Position2D(x: nx, z: nz),
-          facingDeg: newFacing,
+      newActors.add(
+        _applyPlatformToActor(
+          actor.copyWith(
+            position: Position2D(x: nx, z: nz),
+            facingDeg: newFacing,
+          ),
         ),
-      ));
+      );
     }
 
     return StageState(
@@ -3028,7 +3060,8 @@ class _SessionPageState extends State<SessionPage>
       return;
     }
     final saved = _activeShot(session).stageState;
-    final previewing = _actorPanelOpen &&
+    final previewing =
+        _actorPanelOpen &&
         _inEditMode &&
         _controlSelectedIds.isNotEmpty &&
         _ctrlHasPendingAdjust;
@@ -3039,9 +3072,8 @@ class _SessionPageState extends State<SessionPage>
   ValueChanged<String> _wrapSend() {
     if (_inEditMode) {
       return (_) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('请先退出编辑模式')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('请先退出编辑模式')));
       };
     }
     return _sendMessage;
@@ -3095,10 +3127,7 @@ class _SessionPageState extends State<SessionPage>
       actors: [
         for (final actor in outcome.state.actors)
           actor.id == created.id
-              ? actor.copyWith(
-                  color: effectiveColor,
-                  heightTier: effectiveTier,
-                )
+              ? actor.copyWith(color: effectiveColor, heightTier: effectiveTier)
               : actor,
       ],
       camera: outcome.state.camera,
@@ -3235,9 +3264,8 @@ class _SessionPageState extends State<SessionPage>
       await widget.storage.saveSettings(next);
     } on StorageException {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('常用颜色保存失败')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('常用颜色保存失败')));
       }
     }
   }
@@ -3258,9 +3286,8 @@ class _SessionPageState extends State<SessionPage>
       await widget.storage.saveSettings(next);
     } on StorageException {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('常用颜色保存失败')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('常用颜色保存失败')));
       }
     }
   }
@@ -3616,8 +3643,9 @@ class _SessionPageState extends State<SessionPage>
         final draftIndex = draft.shots.indexWhere((s) => s.id == shotId);
         if (draftIndex >= 0) {
           final draftShots = [...draft.shots];
-          draftShots[draftIndex] =
-              draftShots[draftIndex].copyWith(thumbnailView: view);
+          draftShots[draftIndex] = draftShots[draftIndex].copyWith(
+            thumbnailView: view,
+          );
           _session = Session(
             id: draft.id,
             projectId: draft.projectId,
@@ -3888,9 +3916,8 @@ class _SessionPageState extends State<SessionPage>
                   ChoiceChip(
                     label: const Text('拉伸铺满'),
                     selected: selected == BackgroundFit.stretch,
-                    onSelected: (_) => setDialogState(
-                      () => selected = BackgroundFit.stretch,
-                    ),
+                    onSelected: (_) =>
+                        setDialogState(() => selected = BackgroundFit.stretch),
                   ),
                 ],
               ),
@@ -4091,9 +4118,8 @@ class _SessionPageState extends State<SessionPage>
         _session = generatedSession;
         _showSessionState(generatedSession);
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('已保存顶视图与机位视图缩略图')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('已保存顶视图与机位视图缩略图')));
     } on StorageException catch (error) {
       if (!mounted) {
         return;
@@ -4254,9 +4280,8 @@ class _SessionPageState extends State<SessionPage>
     });
 
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已保存 ${shots.length} 个分镜')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('已保存 ${shots.length} 个分镜')));
   }
 
   /// 导出用会话：分镜与顺序取草稿，缩略图路径按分镜卡片口径还原（已保存优先）。
@@ -4267,7 +4292,8 @@ class _SessionPageState extends State<SessionPage>
         shot.withBothThumbnails(
           top:
               _savedShotFor(shot.id)?.topThumbnailPath ?? shot.topThumbnailPath,
-          camera: _savedShotFor(shot.id)?.cameraThumbnailPath ??
+          camera:
+              _savedShotFor(shot.id)?.cameraThumbnailPath ??
               shot.cameraThumbnailPath,
         ),
     ];
@@ -4884,9 +4910,8 @@ class _GridStepInputState extends State<_GridStepInput> {
                         style: textStyle,
                         inputFormatters: [
                           TextInputFormatter.withFunction((oldValue, newValue) {
-                            return RegExp(
-                              r'^-?\d{0,4}$',
-                            ).hasMatch(newValue.text)
+                            return RegExp(r'^-?\d{0,4}$')
+                                    .hasMatch(newValue.text)
                                 ? newValue
                                 : oldValue;
                           }),
@@ -4902,11 +4927,7 @@ class _GridStepInputState extends State<_GridStepInput> {
                         onSubmitted: (_) => _commit(),
                         onTapOutside: (_) => _commit(),
                       )
-                    : Text(
-                        _valueText,
-                        key: widget.valueKey,
-                        style: textStyle,
-                      ),
+                    : Text(_valueText, key: widget.valueKey, style: textStyle),
               ),
             ),
           ),

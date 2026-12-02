@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:stage_design/actor_panel.dart';
+import 'package:stage_design/ai/deepseek_config.dart';
 import 'package:stage_design/data/json_repair.dart';
 import 'package:stage_design/data/json_storage.dart';
 import 'package:stage_design/domain/actor.dart';
@@ -81,7 +82,12 @@ void main() {
   }) async {
     useDesktopSize(tester);
     final project = await manager.createProject(name);
-    await tester.pumpWidget(StageDesignApp(storage: storage));
+    await tester.pumpWidget(
+      StageDesignApp(
+        storage: storage,
+        configLoader: () => const DeepSeekConfig(apiKey: 'test-key'),
+      ),
+    );
     await tester.pump();
     await tester.pump();
     await tester.tap(find.text(name));
@@ -181,8 +187,11 @@ void main() {
     iconButton.onPressed?.call();
   }
 
-  Actor firstActor(WidgetTester tester) =>
-      tester.widget<PerspectiveView>(find.byType(PerspectiveView)).state.actors.first;
+  Actor firstActor(WidgetTester tester) => tester
+      .widget<PerspectiveView>(find.byType(PerspectiveView))
+      .state
+      .actors
+      .first;
 
   CameraSolution previewSolution(WidgetTester tester) =>
       tester.widget<PerspectiveView>(find.byType(PerspectiveView)).solution;
@@ -295,15 +304,11 @@ void main() {
     expect(after.z, closeTo(before.z, 1e-6));
     expect(find.text('0%'), findsNWidgets(2));
     expect(
-      tester.widget<Text>(
-        find.byKey(const ValueKey('ctrl-x-step-value')),
-      ).data,
+      tester.widget<Text>(find.byKey(const ValueKey('ctrl-x-step-value'))).data,
       '0',
     );
     expect(
-      tester.widget<Text>(
-        find.byKey(const ValueKey('ctrl-z-step-value')),
-      ).data,
+      tester.widget<Text>(find.byKey(const ValueKey('ctrl-z-step-value'))).data,
       '0',
     );
 
@@ -342,7 +347,8 @@ void main() {
           final decoration = box.decoration;
           return decoration is BoxDecoration &&
               decoration.border is Border &&
-              (decoration.border! as Border).top.color == const Color(0xFF000000);
+              (decoration.border! as Border).top.color ==
+                  const Color(0xFF000000);
         });
     expect(hasBlackBorder, isTrue);
 
@@ -512,10 +518,7 @@ void main() {
     await tester.tap(find.byTooltip('编辑属性'));
     await tester.pumpAndSettle();
     final before = tester.getTopLeft(find.byType(AlertDialog));
-    await tester.drag(
-      find.text('编辑属性 · A'),
-      const Offset(48, 36),
-    );
+    await tester.drag(find.text('编辑属性 · A'), const Offset(48, 36));
     await tester.pump();
     final after = tester.getTopLeft(find.byType(AlertDialog));
     expect(after.dx, greaterThan(before.dx));
@@ -535,8 +538,7 @@ void main() {
     await waitDisk(tester, () async {
       final session = await storage.loadSession(project.activeSessionId);
       final shot = session.shots.single;
-      return shot.topThumbnailPath != null &&
-          shot.cameraThumbnailPath != null;
+      return shot.topThumbnailPath != null && shot.cameraThumbnailPath != null;
     });
 
     final baselineCamera = previewSolution(tester);
@@ -634,10 +636,7 @@ void main() {
     expect(shot.cameraThumbnailPath, isNotNull);
     expect(copySession.messages, isEmpty);
     // 副本缩略图文件真实存在（文件 IO 用同步接口，避免 fake async 下挂起）。
-    expect(
-      storage.thumbnailFile(shot.topThumbnailPath!).existsSync(),
-      isTrue,
-    );
+    expect(storage.thumbnailFile(shot.topThumbnailPath!).existsSync(), isTrue);
     expect(
       storage.thumbnailFile(shot.cameraThumbnailPath!).existsSync(),
       isTrue,
@@ -658,8 +657,7 @@ void main() {
     await waitDisk(tester, () async {
       final session = await storage.loadSession(project.activeSessionId);
       final shot = session.shots.single;
-      return shot.topThumbnailPath != null &&
-          shot.cameraThumbnailPath != null;
+      return shot.topThumbnailPath != null && shot.cameraThumbnailPath != null;
     });
     expect(
       (await storage.loadSession(project.activeSessionId))
@@ -685,8 +683,7 @@ void main() {
     // 切回机位视图。
     await tester.tap(find.text('第 1 帧'), buttons: kSecondaryButton);
     await tester.pumpAndSettle();
-    Navigator.of(tester.element(find.text('显示机位视图缩略图')))
-        .pop('view_camera');
+    Navigator.of(tester.element(find.text('显示机位视图缩略图'))).pop('view_camera');
     await tester.pumpAndSettle();
     await waitDisk(tester, () async {
       return (await storage.loadSession(project.activeSessionId))
@@ -837,7 +834,11 @@ class MemoryJsonStorage extends JsonStorage {
   }
 
   @override
-  Future<Session> loadSession(String sessionId, {String? projectId, RepairReport? report}) async {
+  Future<Session> loadSession(
+    String sessionId, {
+    String? projectId,
+    RepairReport? report,
+  }) async {
     final session = _sessions[sessionId];
     if (session == null) {
       throw StorageException('会话不存在：$sessionId');

@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'ai/ai_settings.dart';
+import 'ai/deepseek_config.dart';
 import 'data/json_repair.dart';
 import 'data/json_storage.dart';
 import 'dev/pose_editor_page.dart';
@@ -15,9 +17,16 @@ import 'ui/responsive.dart';
 
 /// 无账号应用的首页，负责项目列表与项目管理操作。
 class ProjectListPage extends StatefulWidget {
-  const ProjectListPage({super.key, required this.storage});
+  const ProjectListPage({
+    super.key,
+    required this.storage,
+    this.configLoader,
+    this.aiConfigStore,
+  });
 
   final JsonStorage storage;
+  final DeepSeekConfig Function()? configLoader;
+  final AiConfigStore? aiConfigStore;
 
   @override
   State<ProjectListPage> createState() => _ProjectListPageState();
@@ -103,14 +112,12 @@ class _ProjectListPageState extends State<ProjectListPage> {
   }
 
   void _openPoseEditor() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => const PoseEditorPage(),
-      ),
-    );
+    Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => const PoseEditorPage()));
   }
 
-  Widget _buildBody() {    final error = _error;
+  Widget _buildBody() {
+    final error = _error;
     if (error != null) {
       return Center(
         child: Column(
@@ -134,10 +141,7 @@ class _ProjectListPageState extends State<ProjectListPage> {
           children: [
             const Text('暂无项目'),
             const SizedBox(height: 8),
-            TextButton(
-              onPressed: _openSettings,
-              child: const Text('从备份恢复项目'),
-            ),
+            TextButton(onPressed: _openSettings, child: const Text('从备份恢复项目')),
           ],
         ),
       );
@@ -318,6 +322,7 @@ class _ProjectListPageState extends State<ProjectListPage> {
           settingsLoader: widget.storage.loadSettings,
           settingsSaver: widget.storage.saveSettings,
           storage: widget.storage,
+          aiConfigStore: widget.aiConfigStore,
         ),
       ),
     );
@@ -330,8 +335,12 @@ class _ProjectListPageState extends State<ProjectListPage> {
     await Navigator.push(
       context,
       MaterialPageRoute<void>(
-        builder: (context) =>
-            SessionPage(storage: widget.storage, projectId: projectId),
+        builder: (context) => SessionPage(
+          storage: widget.storage,
+          projectId: projectId,
+          configLoader: widget.configLoader,
+          aiConfigStore: widget.aiConfigStore,
+        ),
       ),
     );
     await _load();
@@ -480,10 +489,7 @@ class _ProjectNameDialogState extends State<_ProjectNameDialog> {
       content: TextField(
         controller: _controller,
         autofocus: true,
-        decoration: InputDecoration(
-          labelText: '项目名',
-          errorText: _errorText,
-        ),
+        decoration: InputDecoration(labelText: '项目名', errorText: _errorText),
         onSubmitted: (_) => _submit(),
       ),
       actions: [

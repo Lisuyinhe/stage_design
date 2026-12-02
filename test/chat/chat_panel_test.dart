@@ -42,7 +42,8 @@ void main() {
           storage: storage,
           projectId: projectId,
           client: client,
-          configLoader: configLoader ?? DeepSeekConfig.fromEnvironment,
+          configLoader:
+              configLoader ?? () => const DeepSeekConfig(apiKey: 'test-key'),
         ),
       ),
     );
@@ -216,7 +217,7 @@ void main() {
       configLoader: () => throw const MissingApiKeyException(),
     );
 
-    expect(find.textContaining('未找到 DSH_DEEPSEEK_KEY'), findsWidgets);
+    expect(find.textContaining('请配置 API Key'), findsWidgets);
     expect(tester.widget<TextField>(find.byType(TextField)).enabled, isFalse);
     expect(find.byTooltip('编辑标题与备注'), findsOneWidget);
   });

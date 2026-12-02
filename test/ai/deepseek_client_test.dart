@@ -18,13 +18,13 @@ void main() {
         isA<MissingApiKeyException>().having(
           (error) => error.message,
           'message',
-          '未找到 DSH_DEEPSEEK_KEY',
+          '未找到环境变量 OPENAI_API_KEY',
         ),
       ),
     );
     expect(
       () => DeepSeekConfig.fromEnvironment(
-        environment: const {DeepSeekConfig.apiKeyEnvironmentVariable: '   '},
+        environment: const {'OPENAI_API_KEY': '   '},
       ),
       throwsA(isA<MissingApiKeyException>()),
     );
@@ -44,9 +44,7 @@ void main() {
       await request.response.close();
     });
     final config = DeepSeekConfig.fromEnvironment(
-      environment: const {
-        DeepSeekConfig.apiKeyEnvironmentVariable: 'sk-secret',
-      },
+      environment: const {'OPENAI_API_KEY': 'sk-secret'},
       baseUrl: server.baseUrl,
     );
     final client = DeepSeekClient(config, retryDelays: const []);

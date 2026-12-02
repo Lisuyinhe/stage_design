@@ -127,10 +127,16 @@ void main() {
 
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('隐私与数据'),
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
 
     expect(find.text('隐私与数据'), findsOneWidget);
     expect(find.textContaining('项目与分镜保存在本机'), findsOneWidget);
-    expect(find.textContaining('聊天内容会发送给 DeepSeek'), findsOneWidget);
+    expect(find.textContaining('OpenAI 兼容服务'), findsOneWidget);
   });
 
   testWidgets('新建项目校验空白名称并自动进入分1 会话', (tester) async {

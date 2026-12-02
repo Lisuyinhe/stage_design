@@ -21,7 +21,7 @@ v1.0 先完成移动端单机版；v1.1 面向公开用户，解决两件事：
 
 ### B-201 公开版本的 API 架构（建议）
 
-- 客户端不包含 DeepSeek API Key；构建时 `--dart-define` 只允许内部测试包使用。
+- 客户端不包含任何服务商 API Key；公开包也不使用构建时注入。
 - App 调用自有后端（BFF），后端持有 DeepSeek Key，负责鉴权、配额、限流、重试与用量记账。
 - 后端优先使用 `deepseek-flash`，按实际 token usage 计费；不使用已弃用的 `deepseek-chat` 名称。
 - 请求必须带匿名设备 ID 或账号 ID；服务端按用户/设备/IP 多维限流。
