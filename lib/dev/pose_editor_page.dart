@@ -330,6 +330,18 @@ class _PoseEditorPageState extends State<PoseEditorPage> {
     });
   }
 
+  void _pasteTierToAllTiers(ActorPose pose) {
+    final copied = _copiedTier;
+    if (copied == null) {
+      return;
+    }
+    _pushUndo(_table);
+    setState(() {
+      _table = _table.withAllTiers(pose, copied);
+      _status = '已粘贴到 ${pose.label} · 全体型';
+    });
+  }
+
   void _copyPose(ActorPose pose) {
     setState(() {
       _copiedPose = {
@@ -700,6 +712,8 @@ class _PoseEditorPageState extends State<PoseEditorPage> {
                     _copyPose(pose);
                   } else if (value == 'paste') {
                     _pastePose(pose);
+                  } else if (value == 'pasteAllTiers') {
+                    _pasteTierToAllTiers(pose);
                   }
                 },
                 itemBuilder: (context) => [
@@ -711,6 +725,11 @@ class _PoseEditorPageState extends State<PoseEditorPage> {
                     const PopupMenuItem(
                       value: 'paste',
                       child: Text('粘贴整套姿态'),
+                    ),
+                  if (_copiedTier != null)
+                    const PopupMenuItem(
+                      value: 'pasteAllTiers',
+                      child: Text('粘贴到全体型'),
                     ),
                 ],
               ),

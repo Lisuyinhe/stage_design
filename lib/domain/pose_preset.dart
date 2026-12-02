@@ -263,6 +263,22 @@ class PosePresetTable {
     );
   }
 
+  PosePresetTable withAllTiers(
+    ActorPose pose,
+    PoseParameters parameters,
+  ) {
+    return PosePresetTable(
+      {
+        for (final item in _order)
+          item: {
+            for (final height in HeightTier.values)
+              height: item == pose ? parameters : forPose(item, height),
+          },
+      },
+      order: _order,
+    );
+  }
+
   PosePresetTable addPose(ActorPose pose) {
     if (_order.contains(pose)) {
       return this;

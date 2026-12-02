@@ -87,4 +87,32 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('盘腿坐'), findsWidgets);
   });
+
+  testWidgets('复制单个体型参数后姿态菜单可粘贴到全体型', (tester) async {
+    tester.view.physicalSize = const Size(1400, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(const MaterialApp(home: PoseEditorPage()));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('姿态操作').first);
+    await tester.pumpAndSettle();
+    expect(find.text('粘贴到全体型'), findsNothing);
+    await tester.tapAt(const Offset(700, 500));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('体型参数操作').at(3));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('复制该体型参数'));
+    await tester.pumpAndSettle();
+    expect(find.text('已复制 站立 · 成男'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('姿态操作').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('粘贴到全体型'));
+    await tester.pumpAndSettle();
+    expect(find.text('已粘贴到 站立 · 全体型'), findsOneWidget);
+  });
 }

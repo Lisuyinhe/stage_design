@@ -58,6 +58,21 @@ void main() {
     );
   });
 
+  test('粘贴到全体型把源体型参数覆盖到该姿态四档', () {
+    final source = PoseParameters({
+      PoseJoint.hip: const JointPose(rx: 18),
+      PoseJoint.leftKnee: const JointPose(rx: 72),
+    });
+    final table = PosePresetTable({}).withAllTiers(ActorPose.standing, source);
+    for (final tier in HeightTier.values) {
+      expect(table.forPose(ActorPose.standing, tier), source);
+    }
+    expect(
+      table.forPose(ActorPose.sittingCrossLegged, HeightTier.man180),
+      PoseParameters.zero,
+    );
+  });
+
   test('零参数为零姿态：手臂垂直、最低踝关节落地', () {
     final actor = _actor();
     final rig = buildPoseRig(actor, PoseParameters.zero);
