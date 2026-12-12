@@ -27,10 +27,12 @@
 
 ### Windows
 
-1. 下载 Windows 版本压缩包并解压。
-2. 运行 `stage_design.exe`。
+当前不提供独立的 `stage_design.exe` 安装包，Windows 版通过源码运行：
 
-如果从源码运行：
+1. 安装 Flutter 3.50.0，并将 `flutter\bin` 加入 PATH。
+2. 在项目根目录双击 `run.bat` 启动应用。
+
+也可以在终端运行：
 
 ```powershell
 flutter pub get
